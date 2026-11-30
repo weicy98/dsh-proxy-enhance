@@ -267,6 +267,18 @@ function harness(home, initial = {}, options = {}) {
   const volatile = { envSync: '' }
   config.envSync = { get: () => volatile.envSync, [write]: (value) => { volatile.envSync = value } }
 
+  // `launch` gives a name a real value (source `process`); `sources` gives one a
+  // source only. Both model the launcher's snapshot a plugin reads at start.
+  const launchValues = options.launch ?? {}
+  const launchSources = options.sources ?? {}
+  const launchEnvironmentView = () => ({
+    get: (key) => {
+      if (launchValues[key] !== undefined) return { value: launchValues[key], source: 'process' }
+      if (launchSources[key] !== undefined) return { value: `http://${key.replace(/_/g, '')}.test:80`, source: launchSources[key] }
+      return undefined
+    },
+  })
+
   const handlers = {}
   const secrets = {}
   const records = {}
@@ -287,21 +299,13 @@ function harness(home, initial = {}, options = {}) {
           },
         }
       }
-      if (name === 'launchEnvironment') {
-        // `sources` lets a test claim a proxy came from the exported environment.
-        const sources = options.sources ?? {}
-        return { get: (key) => (sources[key] === undefined ? undefined : { value: 'x', source: sources[key] }) }
-      }
+      if (name === 'launchEnvironment') return launchEnvironmentView()
       return undefined
     },
     inject: (names, fn) => {
       if (names.includes('settings')) fn({ effect: (run) => run(), settings: { configure: () => () => {} } })
       if (names.includes('launchEnvironment')) {
-        const sources = options.sources ?? {}
-        fn({
-          effect: (run) => run(),
-          launchEnvironment: { get: (key) => (sources[key] === undefined ? undefined : { value: 'x', source: sources[key] }) },
-        })
+        fn({ effect: (run) => run(), launchEnvironment: launchEnvironmentView() })
       }
     },
     effect: (run) => { run(); return () => {} },
@@ -369,6 +373,88 @@ test('turning the switch off removes an inherited proxy', async () => {
   await settle()
   await h.edit({ enabled: false })
   assert.equal(readFile(home).http_proxy, undefined)
+})
+
+test('an exported no_proxy is not flagged, because children follow the page for it', async () => {
+  // proxyEnvironmentForChild hands children the policy's no_proxy, not the
+  // export, so a differing exported no_proxy is not a child conflict.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const h = harness(home, { noProxy: '10.0.0.0/8' }, { launch: { no_proxy: 'exported.example' } })
+  h.apply()
+  await settle()
+  assert.equal(h.volatile.envSync, 'written')
+})
+
+test('an exported proxy with the same value is not flagged as a child conflict', async () => {
+  // Same value on both sides means a child sees no difference, so the page has
+  // nothing to warn about.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const h = harness(home, { httpsProxy: 'http://same:1' }, { launch: { https_proxy: 'http://same:1' } })
+  h.apply()
+  await settle()
+  assert.equal(h.volatile.envSync, 'written', 'a matching export was reported as a conflict')
+})
+
+test('an exported proxy the page changed is flagged for child processes', async () => {
+  // The engine uses the page value, but a spawned child would use the export, so
+  // the page must say so even though the form owns the field.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const h = harness(home, { httpsProxy: 'http://page:2' }, { launch: { https_proxy: 'http://exported:1' } })
+  h.apply()
+  await settle()
+  assert.equal(h.volatile.envSync, 'written: exported https_proxy')
+})
+
+test('a proxy saved in a previous session applies on the next start', async () => {
+  // The launcher alone reads the environment and would ignore the page's `.env`
+  // write when the same variable was exported; installing the saved config at
+  // start is what makes a saved proxy survive a restart.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const installed = []
+  const h = harness(home, { httpProxy: 'http://saved:8080' }, {
+    internals: { installPolicy: async (env) => { installed.push(env); return async () => {} } },
+  })
+  h.apply()
+  await settle()
+  assert.equal(installed.length, 1, 'a saved proxy was not applied on start')
+  assert.equal(installed[0].http_proxy, 'http://saved:8080')
+})
+
+test('editing one scheme keeps an exported proxy for another', async () => {
+  // Building the live policy from the page alone would leave https empty, and the
+  // shipped resolver would then send https through the http proxy just entered.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const installed = []
+  const h = harness(home, {}, {
+    launch: { https_proxy: 'http://exported:1111' },
+    internals: { installPolicy: async (env) => { installed.push(env); return async () => {} } },
+  })
+  h.apply()
+  await settle()
+  installed.length = 0
+  await h.edit({ httpProxy: 'http://page:2222' })
+  assert.equal(installed.length, 1)
+  assert.equal(installed[0].http_proxy, 'http://page:2222')
+  assert.equal(installed[0].https_proxy, 'http://exported:1111', 'the exported https proxy was dropped')
+})
+
+test('editing only no_proxy still installs a live policy', async () => {
+  // A bypass list is pointless without a policy to bypass, and the proxy here is
+  // supplied by the environment. Skipping the install would silently keep the
+  // pre-save policy and never apply the CIDR entry.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const installed = []
+  const h = harness(home, {}, {
+    launch: { https_proxy: 'http://exported:1111' },
+    internals: { installPolicy: async (env) => { installed.push(env); return async () => {} } },
+  })
+  h.apply()
+  await settle()
+  installed.length = 0
+  await h.edit({ noProxy: '10.0.0.0/8' })
+  assert.equal(installed.length, 1, 'a no_proxy-only edit did not install a policy')
+  assert.equal(installed[0].no_proxy, '10.0.0.0/8')
+  assert.equal(installed[0].https_proxy, 'http://exported:1111')
 })
 
 test('a save installs the live policy from the values just saved', async () => {

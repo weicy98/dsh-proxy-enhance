@@ -41,7 +41,7 @@ window.__ModuleLoader__.load({
       invalidUrl: '代理地址只支持 http:// 和 https://，请检查输入框。',
       loading: '加载中…',
       unavailable: '当前配置里没有可用的代理设置。',
-      exportedNotice: '检测到 {names} 由启动环境提供，会覆盖这里的设置；要接管请先取消导出。',
+      exportedNotice: '这些代理在 shell 里 export 过，子进程会用 export 的值：{names}。想让子进程也按页面来，取消导出。',
     }
     const en = {
       nav: 'Proxy',
@@ -72,7 +72,7 @@ window.__ModuleLoader__.load({
       invalidUrl: 'Only http:// and https:// proxy URLs are supported. Check the proxy fields.',
       loading: 'Loading…',
       unavailable: 'Proxy settings are unavailable in this profile.',
-      exportedNotice: 'Detected {names} coming from the launch environment, which overrides this page. Unset them to take over.',
+      exportedNotice: 'These proxies are exported in the shell; child processes use the exported value: {names}. Unset them to make children follow the page.',
     }
 
     const validUrl = (value) => {

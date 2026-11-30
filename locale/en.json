@@ -32,6 +32,6 @@
     "invalidUrl": "Only http:// and https:// proxy URLs are supported. Check the proxy fields.",
     "loading": "Loading…",
     "unavailable": "Proxy settings are unavailable in this profile.",
-    "exportedNotice": "Detected {names} coming from the launch environment, which overrides this page. Unset them to take over."
+    "exportedNotice": "These proxies are exported in the shell; child processes use the exported value: {names}. Unset them to make children follow the page."
   }
 }

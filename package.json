@@ -1,6 +1,6 @@
 {
   "name": "dsh-proxy-enhance",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Outbound proxy settings page for DeepSeek Harness: configure http(s)_proxy and no_proxy, with CIDR ranges the launcher-side matcher cannot express.",
   "type": "module",
   "license": "MIT",

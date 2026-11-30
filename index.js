@@ -65,6 +65,10 @@ const MANAGED_KEYS = Object.freeze({
   all_proxy: 'ALL_PROXY',
 })
 
+/** Form field to environment name, and back, for the proxy URL fields. */
+const FIELD_ENV = Object.freeze({ httpProxy: 'http_proxy', httpsProxy: 'https_proxy', allProxy: 'all_proxy' })
+const ENV_FIELD = Object.freeze({ http_proxy: 'httpProxy', https_proxy: 'httpsProxy', all_proxy: 'allProxy', no_proxy: 'noProxy' })
+
 /** Read one volatile field, falling back when it is absent or unreadable. */
 const read = (field, fallback) => {
   try {
@@ -124,6 +128,24 @@ export function launchProxySources(environment) {
   return sources
 }
 
+/**
+ * The proxy values the launcher resolved at start, by environment name.
+ *
+ * A field the page does not own keeps whatever this supplies, so a proxy the
+ * user exported for one scheme is never dropped by a save that touched another.
+ *
+ * @param environment - the launch environment snapshot.
+ * @returns name to value for every proxy name something supplies.
+ */
+export function launchProxyValues(environment) {
+  const values = {}
+  for (const name of ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']) {
+    const hit = environment.get(name) ?? environment.get(name.toUpperCase())
+    if (hit !== undefined) values[name] = hit.value
+  }
+  return values
+}
+
 function packageVersion() {
   try {
     return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'package.json'), 'utf8')).version
@@ -133,22 +155,16 @@ function packageVersion() {
 }
 
 export function apply(ctx, config, internals = {}) {
-  // A shipped Settings service may load later; the child effect re-registers.
-  ctx.inject(['settings'], (child) => {
-    child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
-  })
-
-  // Where each proxy came from, so the page can say "a proxy you exported is
-  // still in force" instead of implying the form is the only source.
   let proxySources = {}
-  ctx.inject(['launchEnvironment'], (child) => {
-    child.effect(() => {
-      proxySources = launchProxySources(child.launchEnvironment)
-      return () => {
-        proxySources = {}
-      }
-    }, 'dsh-proxy-enhance: launch sources')
-  })
+  let launchValues = {}
+  const editedFields = new Set()
+  let running = false
+  let dirty = false
+  let disposed = false
+  /** Disposer for the live policy installed by the last successful sync. */
+  let disposePolicy
+  /** Fingerprint of the installed environment, so an unchanged pass does not reinstall. */
+  let lastInstalled = ''
 
   const valuesOf = () => ({
     enabled: Boolean(read(config.enabled, true)),
@@ -158,13 +174,7 @@ export function apply(ctx, config, internals = {}) {
     noProxy: String(read(config.noProxy, '')),
   })
 
-  const editedFields = new Set()
   let lastSeen = shadowOf(valuesOf())
-  let running = false
-  let dirty = false
-  let disposed = false
-  /** Disposer for the live policy installed by the last successful save. */
-  let disposePolicy
 
   const report = (status) => {
     try {
@@ -175,25 +185,59 @@ export function apply(ctx, config, internals = {}) {
   }
 
   /**
-   * Install the saved values as the live policy.
-   *
-   * The launcher's own install (from `.env` at start) is left alone: this adds a
-   * newer policy on top and restores the previous one when the settings change
-   * again or the plugin unloads, so the process never carries two answers.
+   * Fields the page owns: the ones it changed this session, plus the ones the
+   * profile already holds a value for. A non-empty config value survives a
+   * restart, which is what lets a saved proxy keep applying without revisiting
+   * the page — the form's value outranks whatever the launch environment had.
    */
-  const installPolicy = async (values) => {
+  const ownedProxyFields = () => {
+    const owned = new Set(editedFields)
+    const values = valuesOf()
+    for (const field of Object.keys(FIELD_ENV)) if (values[field] !== '') owned.add(field)
+    if (values.noProxy !== '') owned.add('noProxy')
+    return owned
+  }
+
+  /**
+   * The environment to install: the page's value where it owns a field, and
+   * whatever the launch environment supplied otherwise. Building it from the
+   * page alone would drop a proxy exported for a scheme the form never touched,
+   * and the shipped resolver would then send that scheme through another one.
+   */
+  const installEnv = () => {
+    const values = valuesOf()
+    const owned = ownedProxyFields()
+    const env = {}
+    for (const [field, name] of Object.entries(FIELD_ENV)) {
+      env[name] = owned.has(field) ? values[field] : (launchValues[name] ?? '')
+    }
+    env.no_proxy = owned.has('noProxy') ? values.noProxy : (launchValues.no_proxy ?? '')
+    return env
+  }
+
+  /**
+   * Install the current effective policy over the launcher's.
+   *
+   * The launcher installs once from the environment at start; this adds a newer
+   * policy on top (and restores the previous one when settings change again or
+   * the plugin unloads). A CIDR entry only exists in this layer, and a saved
+   * value only takes effect here on the next start — the launcher alone would
+   * have read the environment and ignored the page's `.env` write.
+   */
+  const installPolicy = async () => {
+    const enabled = valuesOf().enabled
+    const env = enabled ? installEnv() : null
+    const wanted = env === null ? '' : JSON.stringify(env)
+    // Two passes run at start (the mount effect and the launch-environment
+    // inject). Reinstalling an identical policy would only churn a dispatcher.
+    if (disposePolicy !== undefined && wanted === lastInstalled) return
     if (disposePolicy !== undefined) {
       const previous = disposePolicy
       disposePolicy = undefined
       await previous()
     }
-    if (!values.enabled) return
-    const env = {
-      http_proxy: values.httpProxy,
-      https_proxy: values.httpsProxy,
-      all_proxy: values.allProxy,
-      no_proxy: values.noProxy,
-    }
+    lastInstalled = ''
+    if (env === null) return
     if (env.http_proxy === '' && env.https_proxy === '' && env.all_proxy === '') return
     // A test can observe what the live policy was built from without touching a
     // process-wide dispatcher; production leaves this undefined.
@@ -207,6 +251,7 @@ export function apply(ctx, config, internals = {}) {
       return
     }
     disposePolicy = dispose
+    lastInstalled = wanted
   }
 
   const syncAll = async () => {
@@ -217,44 +262,54 @@ export function apply(ctx, config, internals = {}) {
     running = true
     try {
       const values = valuesOf()
-      const overlay = ownershipOverlay(values, editedFields)
+      const owned = ownedProxyFields()
+      const overlay = ownershipOverlay(values, owned)
 
-      // Nothing owned means the form is showing inherited values: leave the file
-      // and the live policy exactly as the launcher set them up.
-      if (Object.keys(overlay).length === 0) {
-        report('')
-        return
+      // Only owned fields reach the file. A field the page has never set keeps
+      // whatever `.env` or the shell already supplied.
+      let wrote = false
+      if (Object.keys(overlay).length > 0) {
+        const path = resolveWriteTarget(envPathOf(ctx))
+        await withFileLock(path, async () => {
+          const original = existsSync(path) ? readFileSync(path, 'utf8') : ''
+          const next = rewriteEnv(original, overlay)
+          if (next === original) return
+          const exists = existsSync(path)
+          // Never change the mode of a file the user already owns: their .env, their
+          // rules. Only a file this plugin creates gets a private default, because
+          // there is no existing choice to respect.
+          const mode = exists ? statSync(path).mode & 0o777 : 0o600
+          await writeFileAtomic(path, next, { mode, dirMode: 0o700 })
+          wrote = true
+        }, { waitMs: WRITE_WAIT_MS })
       }
 
-      const path = resolveWriteTarget(envPathOf(ctx))
-      await withFileLock(path, async () => {
-        const original = existsSync(path) ? readFileSync(path, 'utf8') : ''
-        const next = rewriteEnv(original, overlay)
-        if (next === original) return
-        const exists = existsSync(path)
-        // Never change the mode of a file the user already owns: their .env, their
-        // rules. Only a file this plugin creates gets a private default, because
-        // there is no existing choice to respect.
-        const mode = exists ? statSync(path).mode & 0o777 : 0o600
-        await writeFileAtomic(path, next, { mode, dirMode: 0o700 })
-      }, { waitMs: WRITE_WAIT_MS })
-
       // `.env` is what a restart reads; the live policy is what this process
-      // uses now. A CIDR entry only works through the latter. The two are
+      // uses now, and the only place a CIDR entry takes effect. The two are
       // reported apart: the file is already committed here, so a policy failure
       // must not claim the save itself was lost.
-      const exported = Object.keys(proxySources).filter((name) => proxySources[name] === 'process')
-      const persist = exported.length > 0 ? `written: exported ${exported.join(',')}` : 'written'
       let liveFailure
       try {
-        await installPolicy(values)
+        await installPolicy()
       } catch (error) {
         liveFailure = error?.message ?? String(error)
         ctx.logger?.warn?.(`dsh-proxy-enhance: live policy not installed: ${liveFailure}`)
       }
 
       lastSeen = shadowOf(valuesOf())
-      report(liveFailure === undefined ? persist : `${persist} live-failed: ${liveFailure}`)
+      // Name the exported proxy URLs whose value differs from the form: children
+      // get the exported value for those, so the page should say so. `no_proxy` is
+      // excluded because children follow the policy for it, not the export.
+      const childConflicts = Object.keys(proxySources).filter((name) => {
+        if (proxySources[name] !== 'process' || name === 'no_proxy') return false
+        const field = ENV_FIELD[name]
+        return !(owned.has(field) && values[field] === (launchValues[name] ?? ''))
+      })
+      const persist = childConflicts.length > 0 ? `written: exported ${childConflicts.join(',')}` : 'written'
+      const status = (liveFailure === undefined ? persist : `${persist} live-failed: ${liveFailure}`).trim()
+      // Only announce when this pass changed the file or the live policy failed.
+      // A redundant sync (two run at start) must not blank the last status.
+      if (wrote || liveFailure !== undefined) report(status)
     } catch (error) {
       const reason = error?.message ?? String(error)
       ctx.logger?.warn?.(`dsh-proxy-enhance: save failed: ${reason}`)
@@ -269,6 +324,27 @@ export function apply(ctx, config, internals = {}) {
       }
     }
   }
+
+  // A shipped Settings service may load later; the child effect re-registers.
+  ctx.inject(['settings'], (child) => {
+    child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
+  })
+
+  // Where each proxy came from, and what it resolved to. Running sync again here
+  // covers two cases the first pass cannot: a proxy exported in the shell is
+  // still routed even though the page never saw it, and a value saved in a
+  // previous session takes effect on this start without another visit.
+  ctx.inject(['launchEnvironment'], (child) => {
+    child.effect(() => {
+      proxySources = launchProxySources(child.launchEnvironment)
+      launchValues = launchProxyValues(child.launchEnvironment)
+      void syncAll()
+      return () => {
+        proxySources = {}
+        launchValues = {}
+      }
+    }, 'dsh-proxy-enhance: launch environment')
+  })
 
   ctx.effect(() => {
     void syncAll()
