@@ -81,6 +81,12 @@ export function bypassesWithCidr(noProxy, url, officialRoute) {
  */
 export async function installCidrProxy(values, options = {}) {
   const report = options.report ?? (() => {})
+  // A page-level "off" has to override a proxy the launcher read from the
+  // environment, so it asks for a direct dispatcher explicitly. The hasProxy
+  // guard below would otherwise leave the launcher's proxy in place.
+  if (options.direct === true) {
+    return installProxyFromEnvironment({ get: () => undefined }, report, options)
+  }
   // A bypass list without any proxy to bypass is not a policy. Installing one
   // would replace whatever the launcher resolved with a direct-only dispatcher,
   // so the caller gets a no-op disposer instead of a silent proxy removal.

@@ -32,9 +32,15 @@ function extractDeclaration(source, name) {
 
 /** First non-loopback IPv4 address on this machine, or undefined when it has none. */
 function findPrivateIpv4() {
+  // Only a real RFC1918 address, or the CIDR test would pick 172.16.0.0/12 for a
+  // public or link-local (169.254.x) address and then fail to match it.
+  const isPrivate = (address) =>
+    address.startsWith('10.') ||
+    address.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(address)
   for (const list of Object.values(networkInterfaces())) {
     for (const entry of list ?? []) {
-      if (entry.family === 'IPv4' && !entry.internal) return entry.address
+      if (entry.family === 'IPv4' && !entry.internal && isPrivate(entry.address)) return entry.address
     }
   }
   return undefined
@@ -86,6 +92,18 @@ test('a multi-line value is always quoted, never written as a bare line', () => 
   // And the rewritten file keeps it as one assignment.
   const text = rewriteEnv('KEEP=1\n', { no_proxy: value })
   assert.deepEqual(parseEnv(text), { KEEP: '1', no_proxy: value })
+})
+
+test('a CRLF file keeps its line endings on save', () => {
+  // A `.env` written by a Windows editor must not turn into LF on the first
+  // save, which would rewrite every line and show up as a whole-file diff.
+  const crlf = 'KEEP=1\r\nhttp_proxy=http://corp:3128\r\n'
+  const out = rewriteEnv(crlf, { no_proxy: '10.0.0.0/8' })
+  assert.ok(out.includes('\r\n'), 'CRLF was not preserved')
+  assert.ok(!/[^\r]\n/.test(out), 'a bare LF slipped into a CRLF file')
+  assert.deepEqual(readEnv(out), { KEEP: '1', http_proxy: 'http://corp:3128', no_proxy: '10.0.0.0/8' })
+  // A new file still uses LF.
+  assert.ok(!rewriteEnv('', { http_proxy: 'http://p:1' }).includes('\r\n'))
 })
 
 test('a value cannot forge a second assignment', () => {
@@ -438,6 +456,22 @@ test('editing one scheme keeps an exported proxy for another', async () => {
   assert.equal(installed[0].https_proxy, 'http://exported:1111', 'the exported https proxy was dropped')
 })
 
+test('clearing every proxy field while the switch stays on goes direct', async () => {
+  // The form owns the field, so an emptied value must mean "no proxy", not
+  // "fall back to whatever the launcher read from the environment".
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const installed = []
+  const h = harness(home, {}, {
+    internals: { installPolicy: async (env, opts) => { installed.push({ env, direct: opts?.direct === true }); return async () => {} } },
+  })
+  h.apply()
+  await settle()
+  await h.edit({ httpProxy: 'http://page:2' })
+  assert.equal(installed.at(-1).direct, false)
+  await h.edit({ httpProxy: '' })
+  assert.equal(installed.at(-1).direct, true, 'clearing the owned field did not go direct')
+})
+
 test('editing only no_proxy still installs a live policy', async () => {
   // A bypass list is pointless without a policy to bypass, and the proxy here is
   // supplied by the environment. Skipping the install would silently keep the
@@ -480,14 +514,31 @@ test('a save installs the live policy from the values just saved', async () => {
   assert.equal(installed[0].no_proxy, '10.0.0.0/8')
 })
 
-test('turning the switch off disposes the live policy and installs nothing new', async () => {
+test('the off switch does not warn about an exported proxy it has overridden', async () => {
+  // While off, children get the direct policy too, so an exported proxy is not a
+  // conflict and must not be reported.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const h = harness(home, {}, {
+    launch: { https_proxy: 'http://exported:1' },
+    internals: { installPolicy: async () => async () => {} },
+  })
+  h.apply()
+  await settle()
+  await h.edit({ httpProxy: 'http://page:2' })
+  await h.edit({ enabled: false })
+  assert.equal(h.volatile.envSync, 'written', 'an overridden export was still reported')
+})
+
+test('turning the switch off replaces the proxy with a direct policy', async () => {
+  // Off must mean direct, not "revert to whatever the launcher read from the
+  // environment" — otherwise a shell export keeps proxying after the switch is off.
   const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
   const installed = []
   let disposed = 0
   const h = harness(home, {}, {
     internals: {
-      installPolicy: async () => {
-        installed.push(1)
+      installPolicy: async (env, opts) => {
+        installed.push({ env, direct: opts?.direct === true })
         return async () => { disposed += 1 }
       },
     },
@@ -496,9 +547,11 @@ test('turning the switch off disposes the live policy and installs nothing new',
   await settle()
   await h.edit({ httpProxy: 'http://proxy:8080' })
   assert.equal(installed.length, 1)
+  assert.equal(installed[0].direct, false)
   await h.edit({ enabled: false })
-  assert.equal(installed.length, 1, 'installed a policy while the switch was off')
-  assert.equal(disposed, 1, 'the previous policy was left installed')
+  assert.equal(installed.length, 2, 'the switch off did not install a direct policy')
+  assert.equal(installed[1].direct, true, 'the off state did not ask for a direct policy')
+  assert.equal(disposed, 1, 'the previous proxy was left installed')
 })
 
 test('a live-policy failure is reported apart from the file write', async () => {
@@ -555,7 +608,7 @@ test('the page is told when a value comes from the exported environment', async 
   assert.equal(h.volatile.envSync, 'written: exported https_proxy')
 })
 
-test('a symlinked .env is written through, not replaced', async () => {
+test('a symlinked .env is written through, not replaced', { skip: process.platform === 'win32' ? 'creating a symlink needs a Windows privilege' : false }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
   const dotfiles = mkdtempSync(join(tmpdir(), 'dotfiles-'))
   const real = join(dotfiles, 'env')
@@ -569,7 +622,7 @@ test('a symlinked .env is written through, not replaced', async () => {
   assert.equal(readEnv(readFileSync(real, 'utf8')).http_proxy, 'http://proxy:8080')
 })
 
-test('the existing file mode is preserved', async () => {
+test('the existing file mode is preserved', { skip: process.platform === 'win32' ? 'POSIX mode bits are not meaningful on Windows' : false }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
   const file = join(home, '.env')
   writeFileSync(file, 'KEEP=1\n', { mode: 0o640 })
@@ -580,7 +633,7 @@ test('the existing file mode is preserved', async () => {
   assert.equal(statSync(file).mode & 0o777, 0o640)
 })
 
-test('a credential does not change an existing .env mode', async () => {
+test('a credential does not change an existing .env mode', { skip: process.platform === 'win32' ? 'POSIX mode bits are not meaningful on Windows' : false }, async () => {
   // The file belongs to the user. A settings page that silently chmods a dotfile
   // is a surprise, not a safety feature, so writing a username and hunter2
   // must leave the mode exactly as it was.
@@ -595,7 +648,7 @@ test('a credential does not change an existing .env mode', async () => {
   assert.match(readFile(home).http_proxy, /alice:hunter2@proxy:8080/)
 })
 
-test('a .env this plugin creates is owner-only', async () => {
+test('a .env this plugin creates is owner-only', { skip: process.platform === 'win32' ? 'POSIX mode bits are not meaningful on Windows' : false }, async () => {
   // With no existing file there is no choice to respect, so a fresh one gets a
   // private default instead of inheriting the process umask.
   const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
@@ -749,6 +802,24 @@ test('a bypass list with no proxy URL leaves the current policy alone', async ()
   assert.equal(typeof dispose, 'function')
   assert.match(reports.join(' '), /no proxy URL/)
   await dispose()
+})
+
+test('a direct policy overrides a proxy the environment installed', async () => {
+  // This is what the page's off switch relies on: without a direct install the
+  // launcher's env-derived proxy keeps routing.
+  const hr = await import('@deepseek-ai/dsh-http-proxy')
+  const lookup = (t) => ({ get: (n) => (t[n] === undefined ? undefined : { value: t[n] }) })
+  delete process.env.http_proxy
+  delete process.env.https_proxy
+  process.env.https_proxy = 'http://env-installed:1'
+  const outer = await hr.installProxyFromEnvironment(lookup({ https_proxy: 'http://env-installed:1' }), () => {})
+  assert.equal(hr.proxyRouteFor(new URL('https://x/')).proxied, true)
+
+  const dispose = await installCidrProxy({}, { direct: true, report: () => {} })
+  assert.equal(hr.proxyRouteFor(new URL('https://x/')).proxied, false, 'direct did not override the environment proxy')
+  await dispose()
+  assert.equal(hr.proxyRouteFor(new URL('https://x/')).proxied, true, 'dispose did not restore the previous policy')
+  await outer()
 })
 
 test('a policy without ranges still routes by the official rules', async () => {

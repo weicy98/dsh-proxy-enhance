@@ -100,6 +100,9 @@ export function readEnv(text) {
  */
 export function rewriteEnv(text, overlay) {
   const source = String(text ?? '')
+  // Keep the file's line endings: a `.env` a Windows editor wrote with CRLF must
+  // not turn into LF on the first save, which would rewrite every line.
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
   const lines = source === '' ? [] : source.split(/\r?\n/)
   const encoded = new Map()
   for (const [key, value] of Object.entries(overlay)) {
@@ -125,13 +128,14 @@ export function rewriteEnv(text, overlay) {
     out.push(`${prefix}${match[2]}=${encoded.get(match[2])}`)
   }
 
-  // Avoid a stray blank line before appended keys when the file ends with \n.
+  // Avoid a stray blank line before appended keys when the file ends with newline.
   while (out.length > 0 && out[out.length - 1].trim() === '') out.pop()
   for (const [key, value] of Object.entries(overlay)) {
     if (present.has(key) || value === undefined) continue
     out.push(`${key}=${encoded.get(key)}`)
   }
-  return `${out.join('\n').replace(/\n+$/, '')}\n`
+  const joined = out.join(newline)
+  return `${joined.replace(/(\r?\n)+$/, '')}${newline}`
 }
 
 /** Canonicalise a bypass list: trim, drop empties, dedupe case-insensitively. */

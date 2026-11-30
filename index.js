@@ -225,9 +225,19 @@ export function apply(ctx, config, internals = {}) {
    * have read the environment and ignored the page's `.env` write.
    */
   const installPolicy = async () => {
-    const enabled = valuesOf().enabled
-    const env = enabled ? installEnv() : null
-    const wanted = env === null ? '' : JSON.stringify(env)
+    const values = valuesOf()
+    const enabled = values.enabled
+    const owned = ownedProxyFields()
+    const env = enabled ? installEnv() : {}
+    const anyProxy = env.http_proxy !== '' || env.https_proxy !== '' || env.all_proxy !== ''
+    // "Direct" is the page's answer whenever it supplies no proxy: the switch is
+    // off, or it owns a proxy field yet every scheme is now empty (the user
+    // cleared them). Without this the launcher's env-supplied proxy would keep
+    // routing. A page that owns no proxy field and supplies none is different:
+    // there is nothing to install, so the launcher's own policy is left alone.
+    const ownsUrl = PROXY_FIELDS.some(({ field }) => owned.has(field))
+    const direct = !enabled || (ownsUrl && !anyProxy)
+    const wanted = direct ? 'direct' : JSON.stringify(env)
     // Two passes run at start (the mount effect and the launch-environment
     // inject). Reinstalling an identical policy would only churn a dispatcher.
     if (disposePolicy !== undefined && wanted === lastInstalled) return
@@ -237,12 +247,12 @@ export function apply(ctx, config, internals = {}) {
       await previous()
     }
     lastInstalled = ''
-    if (env === null) return
-    if (env.http_proxy === '' && env.https_proxy === '' && env.all_proxy === '') return
+    if (!direct && !anyProxy) return
     // A test can observe what the live policy was built from without touching a
     // process-wide dispatcher; production leaves this undefined.
     const install = internals.installPolicy ?? installCidrProxy
     const dispose = await install(env, {
+      direct,
       report: (message) => ctx.logger?.warn?.(`dsh-proxy-enhance: ${message}`),
     })
     if (disposed) {
@@ -300,7 +310,7 @@ export function apply(ctx, config, internals = {}) {
       // Name the exported proxy URLs whose value differs from the form: children
       // get the exported value for those, so the page should say so. `no_proxy` is
       // excluded because children follow the policy for it, not the export.
-      const childConflicts = Object.keys(proxySources).filter((name) => {
+      const childConflicts = !values.enabled ? [] : Object.keys(proxySources).filter((name) => {
         if (proxySources[name] !== 'process' || name === 'no_proxy') return false
         const field = ENV_FIELD[name]
         return !(owned.has(field) && values[field] === (launchValues[name] ?? ''))

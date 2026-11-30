@@ -35,7 +35,7 @@ dsh plugin --profile web add dsh-proxy-enhance
 
 - **CIDR 只在 DSH 里生效。** `curl`、`git` 这些自己读 `no_proxy` 的程序看不懂网段，还是连内网失败。要让它们也走，得在代理软件那边配局域网规则。
 - **shell 里 export 的同名代理，父进程可以按页面走，子进程不行。** 引擎自己的请求用页面的值（设过的字段重启也生效）；但 DSH 派生的 bash 工具、子 agent、MCP 读的是你 export 的原值，这一层由 DSH 的子进程环境决定，插件改不了。想让子进程也用页面配置，就别 export，交给 `.env`（插件已经写好）。`no_proxy` 是例外，子进程也按页面走。
-- **代理地址带密码的话，密码会明文写进 `~/.dsh/.env`。** 引擎启动时只从环境变量读代理，重启后要认证，密码只能放在这里。profile 的配置文件里只存去掉密码的地址，那份可以拿去分享。`.env` 的权限插件不动，想只让自己读就 `chmod 600 ~/.dsh/.env`。
+- **代理地址带密码的话，密码会明文写进 `~/.dsh/.env`。** 引擎启动时只从环境变量读代理，重启后要认证，密码只能放在这里。profile 的配置文件里只存去掉密码的地址，那份可以拿去分享。`.env` 的权限插件不动，想只让自己读就 `chmod 600 ~/.dsh/.env`（Windows 上这个权限位不生效，权限由文件 ACL 决定）。
 - **只支持 http(s) 代理**，SOCKS 和 PAC 不行，填了保存会被拒。
 
 ## 开发
@@ -71,5 +71,5 @@ Restart `dsh`, refresh, and a **Proxy** section appears in Settings. Saving take
 
 - CIDR works only inside DSH. `curl` and `git` read `no_proxy` themselves and cannot parse ranges.
 - A proxy you exported in your shell reaches child processes as-is: the engine's own requests follow this page, but bash tools, subagents and MCP servers DSH spawns read the exported value, which the plugin cannot override. Do not export it (let `.env` supply it) if you want children to follow the page too. `no_proxy` is the exception: children follow the page for it.
-- A proxy password is written to `~/.dsh/.env` in plaintext; the plugin does not change that file's permissions, so `chmod 600` it yourself if you care. The profile config keeps only the password-stripped URL.
+- A proxy password is written to `~/.dsh/.env` in plaintext; the plugin does not change that file's permissions, so `chmod 600` it yourself if you care (on Windows the mode bits do not apply; permissions follow the file ACL). The profile config keeps only the password-stripped URL.
 - Only http(s) proxies. SOCKS and PAC are rejected.
