@@ -260,7 +260,7 @@ test('the published locale JSON matches the dictionary the page registers', () =
  * test can act like the Settings page, and it lets credentials resolve from a
  * plain map. Everything the assertions read is a real file on disk.
  */
-function harness(home, initial = {}) {
+function harness(home, initial = {}, options = {}) {
   const state = { ...empty, ...initial }
   const write = Symbol.for('cosmokit.volatile.write')
   const config = Object.fromEntries(Object.keys(state).map((key) => [key, { get: () => state[key] }]))
@@ -287,12 +287,22 @@ function harness(home, initial = {}) {
           },
         }
       }
-      if (name === 'launchEnvironment') return { get: () => undefined }
+      if (name === 'launchEnvironment') {
+        // `sources` lets a test claim a proxy came from the exported environment.
+        const sources = options.sources ?? {}
+        return { get: (key) => (sources[key] === undefined ? undefined : { value: 'x', source: sources[key] }) }
+      }
       return undefined
     },
     inject: (names, fn) => {
       if (names.includes('settings')) fn({ effect: (run) => run(), settings: { configure: () => () => {} } })
-      if (names.includes('launchEnvironment')) fn({ effect: (run) => run(), launchEnvironment: { get: () => undefined } })
+      if (names.includes('launchEnvironment')) {
+        const sources = options.sources ?? {}
+        fn({
+          effect: (run) => run(),
+          launchEnvironment: { get: (key) => (sources[key] === undefined ? undefined : { value: 'x', source: sources[key] }) },
+        })
+      }
     },
     effect: (run) => { run(); return () => {} },
     on: (name, fn) => { (handlers[name] ??= []).push(fn); return () => {} },
@@ -300,7 +310,7 @@ function harness(home, initial = {}) {
   }
 
   return {
-    apply: () => applyPlugin(ctx, config),
+    apply: () => applyPlugin(ctx, config, options.internals ?? {}),
     state,
     volatile,
     secrets,
@@ -315,7 +325,7 @@ function harness(home, initial = {}) {
   }
 }
 
-const applyPlugin = (ctx, config) => applyHost(ctx, config)
+const applyPlugin = (ctx, config, internals) => applyHost(ctx, config, internals)
 
 /** Let the queued async write finish. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 60))
@@ -361,6 +371,104 @@ test('turning the switch off removes an inherited proxy', async () => {
   assert.equal(readFile(home).http_proxy, undefined)
 })
 
+test('a save installs the live policy from the values just saved', async () => {
+  // Without this the page would persist a file and change nothing until the
+  // next restart, which is the whole behaviour this bundle adds.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const installed = []
+  const h = harness(home, {}, {
+    internals: {
+      installPolicy: async (env) => {
+        installed.push(env)
+        return async () => {}
+      },
+    },
+  })
+  h.apply()
+  await settle()
+  assert.equal(installed.length, 0, 'installed a policy before anything was saved')
+
+  await h.edit({ httpProxy: 'http://proxy:8080', noProxy: '10.0.0.0/8' })
+  assert.equal(installed.length, 1, 'a save did not install a live policy')
+  assert.equal(installed[0].http_proxy, 'http://proxy:8080')
+  assert.equal(installed[0].no_proxy, '10.0.0.0/8')
+})
+
+test('turning the switch off disposes the live policy and installs nothing new', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const installed = []
+  let disposed = 0
+  const h = harness(home, {}, {
+    internals: {
+      installPolicy: async () => {
+        installed.push(1)
+        return async () => { disposed += 1 }
+      },
+    },
+  })
+  h.apply()
+  await settle()
+  await h.edit({ httpProxy: 'http://proxy:8080' })
+  assert.equal(installed.length, 1)
+  await h.edit({ enabled: false })
+  assert.equal(installed.length, 1, 'installed a policy while the switch was off')
+  assert.equal(disposed, 1, 'the previous policy was left installed')
+})
+
+test('a live-policy failure is reported apart from the file write', async () => {
+  // The file is already committed when the installer runs, so claiming the save
+  // itself failed would misreport what is on disk.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const h = harness(home, {}, {
+    internals: {
+      installPolicy: async () => { throw new Error('dispatcher unavailable') },
+    },
+  })
+  h.apply()
+  await settle()
+  await h.edit({ httpProxy: 'http://proxy:8080' })
+  assert.match(h.volatile.envSync, /^written/, 'the completed write was not reported')
+  assert.match(h.volatile.envSync, /live-failed: dispatcher unavailable/)
+  // The file really was written: the two facts are independent.
+  assert.equal(readFile(home).http_proxy, 'http://proxy:8080')
+})
+
+test('a save made during an in-flight save is not dropped', async () => {
+  // Two edits landing inside one write must both reach the file; the trailing
+  // sync is what makes the last one win.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const h = harness(home, {}, {
+    internals: {
+      installPolicy: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40))
+        return async () => {}
+      },
+    },
+  })
+  h.apply()
+  await settle()
+  h.state.httpProxy = 'http://first:8080'
+  h.state.noProxy = 'first.internal'
+  const first = h.edit({ httpProxy: 'http://first:8080', noProxy: 'first.internal' })
+  // Overlap: this lands while the first write is still inside the installer.
+  await h.edit({ noProxy: 'second.internal' })
+  await first
+  await settle()
+  const parsed = readFile(home)
+  assert.equal(parsed.no_proxy, 'second.internal', 'the later save was lost')
+})
+
+test('the page is told when a value comes from the exported environment', async () => {
+  // An exported variable outranks `.env`, so a written file is not proof the
+  // setting took effect; the page names the variables that win.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const h = harness(home, {}, { sources: { https_proxy: 'process', no_proxy: 'user-env' } })
+  h.apply()
+  await settle()
+  await h.edit({ httpProxy: 'http://proxy:8080' })
+  assert.equal(h.volatile.envSync, 'written: exported https_proxy')
+})
+
 test('a symlinked .env is written through, not replaced', async () => {
   const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
   const dotfiles = mkdtempSync(join(tmpdir(), 'dotfiles-'))
@@ -386,22 +494,30 @@ test('the existing file mode is preserved', async () => {
   assert.equal(statSync(file).mode & 0o777, 0o640)
 })
 
-test('a proxy credential tightens the file mode; its absence preserves the user mode', async () => {
-  // Two halves of one rule: a secret must not land in a shared mode, but a file
-  // without one keeps whatever mode the user chose for their dotfiles.
+test('a credential does not change an existing .env mode', async () => {
+  // The file belongs to the user. A settings page that silently chmods a dotfile
+  // is a surprise, not a safety feature, so writing a username and hunter2
+  // must leave the mode exactly as it was.
   const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
   const file = join(home, '.env')
   writeFileSync(file, 'KEEP=1\n', { mode: 0o644 })
-
-  const plain = harness(home)
-  plain.apply()
+  const h = harness(home)
+  h.apply()
   await settle()
-  await plain.edit({ httpProxy: 'http://proxy:8080' })
-  assert.equal(statSync(file).mode & 0o777, 0o644, 'a credential-free write changed the mode')
-
-  await plain.edit({ httpProxy: 'http://alice:hunter2@proxy:8080' })
-  assert.equal(statSync(file).mode & 0o777, 0o600, 'a credential landed in a world-readable file')
+  await h.edit({ httpProxy: 'http://alice:hunter2@proxy:8080' })
+  assert.equal(statSync(file).mode & 0o777, 0o644, 'a credentialed write changed the mode')
   assert.match(readFile(home).http_proxy, /alice:hunter2@proxy:8080/)
+})
+
+test('a .env this plugin creates is owner-only', async () => {
+  // With no existing file there is no choice to respect, so a fresh one gets a
+  // private default instead of inheriting the process umask.
+  const home = mkdtempSync(join(tmpdir(), 'proxy-enhance-'))
+  const h = harness(home)
+  h.apply()
+  await settle()
+  await h.edit({ httpProxy: 'http://proxy:8080' })
+  assert.equal(statSync(join(home, '.env')).mode & 0o777, 0o600)
 })
 
 test('an unusable URL is reported and leaves the file alone', async () => {
@@ -539,10 +655,31 @@ test('installing a CIDR policy routes private hosts direct and others through th
   }
 })
 
-test('a policy without ranges leaves the official dispatcher in place', async () => {
-  // Returning the official disposer untouched is the documented behaviour; a
-  // wrapper here would only add a layer that can disagree with the official one.
-  const dispose = await installCidrProxy({ http_proxy: 'http://127.0.0.1:9', no_proxy: '.corp.com' }, { report: () => {} })
+test('a bypass list with no proxy URL leaves the current policy alone', async () => {
+  // Installing here would replace whatever the launcher resolved with a
+  // direct-only dispatcher — a silent proxy removal on a settings save.
+  const reports = []
+  const dispose = await installCidrProxy({ no_proxy: '10.0.0.0/8' }, { report: (m) => reports.push(m) })
   assert.equal(typeof dispose, 'function')
+  assert.match(reports.join(' '), /no proxy URL/)
   await dispose()
+})
+
+test('a policy without ranges still routes by the official rules', async () => {
+  // Whether the dispatcher is wrapped is not observable from outside (both are
+  // an undici `Agent`), so what this pins is the behaviour that matters: the
+  // suffix entry from the official matcher takes effect, and disposal restores
+  // the previous dispatcher.
+  const { getGlobalDispatcher } = await import('undici')
+  const { proxyRouteFor } = await import('@deepseek-ai/dsh-http-proxy')
+  const before = getGlobalDispatcher()
+
+  const dispose = await installCidrProxy(
+    { http_proxy: 'http://127.0.0.1:9', no_proxy: '.corp.com' },
+    { report: () => {} },
+  )
+  assert.equal(proxyRouteFor(new URL('http://a.corp.com/')).proxied, false, 'suffix entry did not bypass')
+  assert.equal(proxyRouteFor(new URL('http://example.com/')).proxied, true, 'unlisted host was not proxied')
+  await dispose()
+  assert.equal(getGlobalDispatcher(), before, 'disposal did not restore the previous dispatcher')
 })

@@ -1,13 +1,23 @@
 name: Release
 
-# Publishes this bundle to npm.
+# Publishes this bundle to npm with Trusted Publishing (OIDC).
 #
-# Normal path: push a `v*` tag whose version matches package.json.
-# Manual path: run from the Actions tab; it defaults to a dry run so the publish
-# step can be exercised without uploading anything.
+# There is no NPM_TOKEN secret. The job exchanges a short-lived GitHub OIDC token
+# for a registry credential at publish time and stamps provenance onto the
+# tarball, so a published version is traceable to this commit.
 #
-# The bundle ships plain ES modules, so there is no build step: the workflow runs
-# the test suite, verifies the tag, inspects the tarball, and publishes.
+# One-time npm setup, before the first CI release (a trusted publisher can only
+# be configured on a package that already exists):
+#   1. Publish once by hand:  pnpm publish --access public
+#   2. npmjs.com → the package → Settings → Trusted Publishing
+#        repository:  weicy98/dsh-proxy-enhance
+#        workflow:    release.yml
+#        environment: (leave empty)
+#   3. From then on, `git push` of a `v*` tag publishes here.
+#
+# `registry-url` is deliberately absent: it writes an `.npmrc` keyed to
+# NODE_AUTH_TOKEN, which would shadow the tokenless OIDC flow and make pnpm look
+# for a credential that does not exist.
 
 on:
   push:
@@ -16,12 +26,13 @@ on:
   workflow_dispatch:
     inputs:
       dry-run:
-        description: Pack and verify without uploading to npm
+        description: Pack and verify without publishing
         type: boolean
         default: true
 
 permissions:
   contents: read
+  # Required for the OIDC token exchange and the resulting provenance attestation.
   id-token: write
 
 jobs:
@@ -30,15 +41,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 11.0.7 is the first pnpm that prefers OIDC over a static token; the
+      # project is developed on 12.x, so the workflow pins the same major.
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 12
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
-          registry-url: https://registry.npmjs.org
 
       # The Harness packages this bundle depends on are peers supplied by the
       # running installation; the dev copies exist only so the tests can run here.
@@ -63,6 +75,4 @@ jobs:
 
       - name: Publish to npm
         if: startsWith(github.ref, 'refs/tags/v') || inputs.dry-run == false
-        run: pnpm publish --access public --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: pnpm publish --access public --provenance --no-git-checks

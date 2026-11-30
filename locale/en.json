@@ -21,7 +21,7 @@
     "reset": "Discard changes",
     "saving": "Saving…",
     "saved": "Configuration saved.",
-    "plaintextHint": "The username and password are written to .env in plaintext (mode 600), because the launcher reads a proxy from the environment only.",
+    "plaintextHint": "A username and password are written to ~/.dsh/.env in plaintext. This plugin does not change that file's permissions; run chmod 600 on it yourself if you want that.",
     "liveApplied": "This process now uses the new proxy policy.",
     "liveFailed": "Saved to .env, but this process could not reinstall the policy: {error}.",
     "restartApplies": "A restart applies the .env values.",

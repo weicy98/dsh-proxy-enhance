@@ -49,13 +49,15 @@ CIDR 只能把「走代理」变成「直连」，不会反向，所以两套规
 
 ## 凭据
 
-代理地址可以带用户名和密码，写成 `http://` + 用户名 + `:` + 密码 + `@` + 代理主机。
+代理地址可以带用户名和密码，写成 `http://` + 用户名 + `:` + 密码 + `@` + 代理主机。页面会原样存下，并写进 `~/.dsh/.env`——引擎启动时只从环境变量读代理，重启后还要能认证，密码就必须在那儿。这是明文。
 
-**密码只写进一个文件：`~/.dsh/.env`，明文。** profile 的配置文件里只存去掉密码的地址（`http://proxy.corp:8080`），所以那份文件可以安全地分享。
+profile 的配置文件里只存去掉密码的地址，那份文件可以安全地分享。
 
-无法只存密码、不存 `.env`：引擎启动时只从环境变量读代理，重启后还要能认证，密码就必须在那儿。写入含密码的内容后，`.env` 的权限会被收紧到 `600`（仅你自己可读）；没写密码时不动你原有的权限。
+本插件不改动 `.env` 的权限。这个文件是你的，权限由你决定；只有它**新建** `.env` 时才会用 `600`。如果你希望这个文件仅自己可读：
 
-如果不想让密码落在本机，办法是不给代理设密码——在代理软件里改用免认证入口（例如按来源 IP 允许），地址里就不需要用户名密码。
+```sh
+chmod 600 ~/.dsh/.env
+```
 
 ## 限制
 
@@ -103,7 +105,7 @@ Then restart `dsh` and refresh; the section appears as **Proxy**.
 
 **Ownership.** A proxy you export, or wrote into `.env` by hand, keeps working; the page shows it and marks it as not managed by the form. A field becomes the form's only once you change it there. Editing one field never touches another.
 
-**Credentials.** A proxy URL may carry a username and password. Only one file receives the password: `~/.dsh/.env`, in plaintext. The profile's configuration file keeps the URL with the credentials stripped, so that file stays safe to share. This part is not avoidable — the launcher reads a proxy from the environment at start, so a restart needs the password there. A `.env` that receives credentials is narrowed to mode `600`; one without them keeps whatever mode you chose.
+**Credentials.** A proxy URL may carry a username and a password. The page stores it as typed and writes it to `~/.dsh/.env` — the launcher reads a proxy from the environment at start, so a restart needs the credential there. That file holds it in plaintext. The profile's configuration file keeps only the credentials-stripped URL, so that one stays safe to share. This plugin does not change `.env` permissions: the file is yours. Only a `.env` it creates is written as `600`. To make an existing one owner-only, run `chmod 600 ~/.dsh/.env`.
 
 **Limitations.** CIDR works only inside this plugin's live policy — `curl`, `git`, and anything else reading `no_proxy` directly see a range entry as unparseable text. Engine traffic only; a spawned shell or subagent CLI inherits the environment, not this page. No SOCKS or PAC: a non-`http(s)` address is rejected on save rather than silently treated as "no proxy". No CA management: a TLS-intercepting proxy still needs `NODE_EXTRA_CA_CERTS` before launch. A policy cannot outlive a restart on its own, which is why `.env` is written. It is a settings section and nothing more.
 

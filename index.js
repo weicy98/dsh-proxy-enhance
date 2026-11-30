@@ -17,12 +17,13 @@
 //    `installCidrProxy`, which reuses the official resolution and adds CIDR
 //    bypass matching the launcher-side matcher cannot express.
 //
-// Credentials: the launcher reads a proxy from the environment at start, so
-// an authenticated proxy URL has to live in `.env` to survive a restart.
-// The page holds the complete URL (userinfo included) in the profile patch, the
-// file is written with mode 0600, and the page warns that it is plaintext. A
-// second copy in the credential store would add a sync failure mode without
-// hiding anything the launcher must eventually read.
+// Credentials: the launcher reads a proxy from the environment at start, so an
+// authenticated proxy URL has to live in `.env` to survive a restart. The profile
+// patch holds the URL with userinfo stripped; `.env` holds it whole. This plugin
+// does not change an existing `.env`'s mode — the file belongs to the user — and
+// only a file it creates is written as 0600. A second copy in the credential
+// store would add a sync failure mode without hiding anything the launcher must
+// eventually read.
 
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -58,9 +59,6 @@ export const Config = z.object({
 const SETTINGS_NAMESPACE = 'proxy-enhance'
 const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write')
 const WRITE_WAIT_MS = 5_000
-/** A proxy URL that carries userinfo, which must never land in a shared file mode. */
-const AUTHORITY_USERINFO = /^[a-zA-Z][\w+.-]*:\/\/[^/?#]*@/
-
 const MANAGED_KEYS = Object.freeze({
   http_proxy: 'HTTP_PROXY',
   https_proxy: 'HTTPS_PROXY',
@@ -134,7 +132,7 @@ function packageVersion() {
   }
 }
 
-export function apply(ctx, config) {
+export function apply(ctx, config, internals = {}) {
   // A shipped Settings service may load later; the child effect re-registers.
   ctx.inject(['settings'], (child) => {
     child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
@@ -197,7 +195,10 @@ export function apply(ctx, config) {
       no_proxy: values.noProxy,
     }
     if (env.http_proxy === '' && env.https_proxy === '' && env.all_proxy === '') return
-    const dispose = await installCidrProxy(env, {
+    // A test can observe what the live policy was built from without touching a
+    // process-wide dispatcher; production leaves this undefined.
+    const install = internals.installPolicy ?? installCidrProxy
+    const dispose = await install(env, {
       report: (message) => ctx.logger?.warn?.(`dsh-proxy-enhance: ${message}`),
     })
     if (disposed) {
@@ -230,13 +231,11 @@ export function apply(ctx, config) {
         const original = existsSync(path) ? readFileSync(path, 'utf8') : ''
         const next = rewriteEnv(original, overlay)
         if (next === original) return
-        const existing = existsSync(path) ? statSync(path).mode & 0o777 : 0
-        // A file that now carries proxy credentials must not stay group- or
-        // world-readable. Without one, the mode the user chose is preserved:
-        // silently chmod-ing someone's dotfile is its own surprise.
-        const sensitive = Object.values(overlay).some((value) =>
-          typeof value === 'string' && AUTHORITY_USERINFO.test(value))
-        const mode = sensitive ? (existing & 0o600) || 0o600 : existing || 0o600
+        const exists = existsSync(path)
+        // Never change the mode of a file the user already owns: their .env, their
+        // rules. Only a file this plugin creates gets a private default, because
+        // there is no existing choice to respect.
+        const mode = exists ? statSync(path).mode & 0o777 : 0o600
         await writeFileAtomic(path, next, { mode, dirMode: 0o700 })
       }, { waitMs: WRITE_WAIT_MS })
 
