@@ -1,0 +1,68 @@
+name: Release
+
+# Publishes this bundle to npm.
+#
+# Normal path: push a `v*` tag whose version matches package.json.
+# Manual path: run from the Actions tab; it defaults to a dry run so the publish
+# step can be exercised without uploading anything.
+#
+# The bundle ships plain ES modules, so there is no build step: the workflow runs
+# the test suite, verifies the tag, inspects the tarball, and publishes.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Pack and verify without uploading to npm
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      # The Harness packages this bundle depends on are peers supplied by the
+      # running installation; the dev copies exist only so the tests can run here.
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm test
+
+      # A tag that disagrees with package.json publishes the wrong version once,
+      # and npm does not allow reusing it, so they must match before any upload.
+      - name: Verify tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::tag v$tag does not match package.json version $pkg"
+            exit 1
+          fi
+
+      - name: Inspect the package contents
+        run: pnpm pack --dry-run
+
+      - name: Publish to npm
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.dry-run == false
+        run: pnpm publish --access public --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

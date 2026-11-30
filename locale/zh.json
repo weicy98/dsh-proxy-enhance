@@ -1,0 +1,37 @@
+{
+  "meta": {
+    "title": "代理设置",
+    "description": "在设置页里配置引擎对外请求的 HTTP 代理与 no_proxy 白名单（含 CIDR），保存即生效。"
+  },
+  "settings.proxy": {
+    "nav": "代理",
+    "title": "对外代理",
+    "description": "作用于引擎的 LLM、联网搜索和 HTTP MCP 请求；保存后重启引擎生效。",
+    "enabled": "启用代理",
+    "httpProxy": "HTTP 代理",
+    "httpsProxy": "HTTPS 代理",
+    "allProxy": "通用代理（所有协议）",
+    "noProxy": "no_proxy 白名单",
+    "noProxyHint": "用逗号或空格分隔；填 * 表示全部直连。本机地址始终直连。",
+    "cidrHint": "可写 CIDR 网段（如 10.0.0.0/8、192.168.0.0/16）；这类条目只在本插件生效，curl 等外部工具读不懂。",
+    "urlHint": "仅支持 http:// 和 https:// 代理地址；账号密码会单独保存，不写进配置。",
+    "managedHint": "这一项由表单接管，保存后写入 .env。",
+    "inheritedHint": "当前值来自环境变量或 .env，尚未由表单接管；在这里改一次即接管。",
+    "save": "保存",
+    "reset": "放弃修改",
+    "saving": "保存中…",
+    "saved": "配置已保存。",
+    "plaintextHint": "账号密码会以明文写入 .env（文件权限 600），因为启动器只从环境变量读取代理。",
+    "liveApplied": "当前进程的代理策略已按新配置重新安装。",
+    "liveFailed": "配置已写入 .env，但当前进程未能重装策略：{error}。",
+    "restartApplies": "重启引擎后会按 .env 生效。",
+    "savedAndWritten": "配置已保存，并写入 .env；重启引擎后生效。",
+    "saveFailed": "保存失败：{error}",
+    "envFailed": "配置已保存，但写入 .env 失败：{error}",
+    "envPending": "正在写入 .env…",
+    "invalidUrl": "代理地址只支持 http:// 和 https://，请检查输入框。",
+    "loading": "加载中…",
+    "unavailable": "当前配置里没有可用的代理设置。",
+    "exportedNotice": "检测到 {names} 由启动环境提供，会覆盖这里的设置；要接管请先取消导出。"
+  }
+}

@@ -1,0 +1,4 @@
+- insert:
+    - id: proxy-enhance
+      name: 'dsh-proxy-enhance'
+      config: {}

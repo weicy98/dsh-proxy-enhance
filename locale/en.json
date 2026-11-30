@@ -1,0 +1,37 @@
+{
+  "meta": {
+    "title": "Proxy settings",
+    "description": "Configure the engine's outbound HTTP proxy and no_proxy bypass list, CIDR included, from a settings page."
+  },
+  "settings.proxy": {
+    "nav": "Proxy",
+    "title": "Outbound proxy",
+    "description": "Applies to engine requests for LLM, web search and HTTP MCP. Restart the engine to apply.",
+    "enabled": "Use proxy",
+    "httpProxy": "HTTP proxy",
+    "httpsProxy": "HTTPS proxy",
+    "allProxy": "Proxy for all protocols",
+    "noProxy": "no_proxy bypass list",
+    "noProxyHint": "Separate entries with commas or spaces. Use * to bypass everything. Loopback is always direct.",
+    "cidrHint": "CIDR ranges are supported here (10.0.0.0/8, 192.168.0.0/16); they work through this plugin only — curl and other tools cannot read them.",
+    "urlHint": "Only http:// and https:// proxy URLs are supported. Credentials are stored separately.",
+    "managedHint": "The form owns this field; saving writes it to .env.",
+    "inheritedHint": "This value comes from the environment or .env and is not owned by the form yet. Edit it here to take over.",
+    "save": "Save",
+    "reset": "Discard changes",
+    "saving": "Saving…",
+    "saved": "Configuration saved.",
+    "plaintextHint": "The username and password are written to .env in plaintext (mode 600), because the launcher reads a proxy from the environment only.",
+    "liveApplied": "This process now uses the new proxy policy.",
+    "liveFailed": "Saved to .env, but this process could not reinstall the policy: {error}.",
+    "restartApplies": "A restart applies the .env values.",
+    "savedAndWritten": "Configuration saved and written to .env; restart the engine to apply.",
+    "saveFailed": "Could not save: {error}",
+    "envFailed": "Configuration saved, but writing .env failed: {error}",
+    "envPending": "Writing .env…",
+    "invalidUrl": "Only http:// and https:// proxy URLs are supported. Check the proxy fields.",
+    "loading": "Loading…",
+    "unavailable": "Proxy settings are unavailable in this profile.",
+    "exportedNotice": "Detected {names} coming from the launch environment, which overrides this page. Unset them to take over."
+  }
+}
