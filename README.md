@@ -8,7 +8,7 @@
 
 ## 安装
 
-前置：DSH `^0.2.3-alpha.3`、Node `>= 22.5`。
+前置：DSH `>=0.2.2-rc.1 <0.3.0`（不含 0.3.0 及其预发布，即 manifest 里的 `<0.3.0-0`）、Node `>= 22.5`。本插件只用到了这些版本里已稳定存在的 API，实际测试于 `0.2.3-alpha.3`。
 
 ```sh
 dsh plugin --profile web add dsh-proxy-enhance
@@ -89,7 +89,7 @@ MIT
 
 Adds a **proxy** section to DeepSeek Harness settings: point the engine's outbound requests at an HTTP proxy, and list what bypasses it — including the **CIDR ranges** the launcher-side matcher cannot read. The shipped `@deepseek-ai/dsh-http-proxy` resolves one policy at launch from the environment and has no UI; its bypass matcher compares hostname suffixes only, and its own documentation says CIDR "is not matched", so `10.0.0.0/8` in `no_proxy` does nothing.
 
-**Install.** Prerequisite: dsh `^0.2.3-alpha.3`, Node `>= 22.5`.
+**Install.** Prerequisite: dsh `>=0.2.2-rc.1 <0.3.0` (excluding 0.3.0 and its prereleases, written `<0.3.0-0` in the manifest), Node `>= 22.5`. The plugin uses only APIs that already exist across that range; it is tested against `0.2.3-alpha.3`.
 
 ```sh
 dsh plugin --profile web add dsh-proxy-enhance
